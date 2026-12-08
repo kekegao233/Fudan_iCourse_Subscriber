@@ -104,7 +104,19 @@ def login_session(vpn_factory, max_attempts=3, sleep=time.sleep):
             sleep(5 * attempt)
 
 
-def recent_candidates(lectures, today, weekday=None):
+def parse_lesson_dates(value):
+    """Validate an optional comma-separated list before making school requests."""
+    if not value.strip():
+        return None
+    dates = {part.strip() for part in value.split(",")}
+    for value in dates:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("Lesson dates must use YYYY-MM-DD")
+        datetime.strptime(value, "%Y-%m-%d")
+    return dates
+
+
+def recent_candidates(lectures, today, weekday=None, dates=None):
     """Sort by lesson date/period, then deduplicate actual lesson titles."""
     candidates = []
     for item in lectures:
@@ -119,6 +131,8 @@ def recent_candidates(lectures, today, weekday=None):
         if not item.get("has_playback") or normalized > today:
             continue
         if weekday is not None and lesson_date.weekday() != weekday:
+            continue
+        if dates is not None and normalized not in dates:
             continue
         period = re.search(r"第(\d+)", title)
         sub_id = str(item.get("sub_id", ""))
@@ -333,13 +347,14 @@ def collect_one(client, lecture, info):
     return row, pages
 
 
-def run(*, count=COUNT, weekday=None, include_slides=True, destination=None):
+def run(*, count=COUNT, weekday=None, dates=None, include_slides=True, destination=None):
     from src.api.webvpn import WebVPNSession
     from src.api.icourse import ICourseClient
 
     public_pem = (ROOT / "scripts/optics_export_public.pem").read_text(encoding="ascii")
     destination = destination or ROOT / "results/optics37988-latest4.encrypted.json"
     payload = {"course_id": COURSE_ID, "requested_count": count,
+               "requested_dates": sorted(dates) if dates else None,
                "weekday_filter": weekday, "include_slides": include_slides,
                "collected_at": datetime.now(timezone.utc).isoformat(),
                "lectures": [], "skipped": []}
@@ -351,12 +366,16 @@ def run(*, count=COUNT, weekday=None, include_slides=True, destination=None):
     payload["course_title"] = detail["title"]
     today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     selected = []
-    for lecture in recent_candidates(detail["lectures"], today, weekday=weekday):
+    selected_dates = set()
+    for lecture in recent_candidates(detail["lectures"], today, weekday=weekday, dates=dates):
+        if dates and lecture["date"] in selected_dates:
+            continue
         info, code = published_info(client, lecture["sub_id"])
         if info is None:
             payload["skipped"].append({"sub_id": lecture["sub_id"], "code": code})
             continue
         selected.append((lecture, info))
+        selected_dates.add(lecture["date"])
         if len(selected) == count:
             break
     payload["selected"] = [{k: lecture[k] for k in ("sub_id", "sub_title", "date")}
@@ -396,12 +415,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tuesday-progress", action="store_true",
                         help="Collect transcripts for the latest two released Tuesday lessons, without slide OCR.")
+    parser.add_argument("--dates", default=os.environ.get("OPTICS_DATES", ""),
+                        help="Optional comma-separated lesson dates; never substitute other dates.")
     args = parser.parse_args()
+    try:
+        requested_dates = parse_lesson_dates(args.dates)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if requested_dates and args.tuesday_progress:
+        if any(datetime.strptime(value, "%Y-%m-%d").weekday() != 1 for value in requested_dates):
+            parser.error("Tuesday collection accepts only Tuesday dates")
     destination = ROOT / ("results/optics37988-tuesday2.encrypted.json" if args.tuesday_progress
                           else "results/optics37988-latest4.encrypted.json")
     try:
-        sys.exit(run(count=2 if args.tuesday_progress else COUNT,
+        sys.exit(run(count=len(requested_dates) if requested_dates else (2 if args.tuesday_progress else COUNT),
                      weekday=1 if args.tuesday_progress else None,
+                     dates=requested_dates,
                      include_slides=not args.tuesday_progress,
                      destination=destination))
     except Exception as exc:
