@@ -2,6 +2,12 @@ name: Optics 37988 - latest two Tuesday lessons
 
 on:
   workflow_dispatch:
+    inputs:
+      lesson_dates:
+        description: 'Lesson dates, comma-separated; blank means latest two Tuesdays'
+        required: false
+        default: '2026-11-24,2026-12-01'
+        type: string
 
 permissions:
   contents: read
@@ -40,6 +46,7 @@ jobs:
           UISPsw: ${{ secrets.UISPSW }}
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
           COURSE_IDS: '37988'
+          OPTICS_DATES: ${{ inputs.lesson_dates }}
           ASR_NUM_THREADS: '4'
           OMP_NUM_THREADS: '2'
           OPENBLAS_NUM_THREADS: '1'
