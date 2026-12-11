@@ -6,7 +6,7 @@ on:
       lesson_dates:
         description: 'Lesson dates, comma-separated; blank means latest two Tuesdays'
         required: false
-        default: '2026-11-24,2026-12-01'
+        default: '2026-12-08'
         type: string
 
 permissions:
