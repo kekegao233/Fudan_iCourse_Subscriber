@@ -1,0 +1,100 @@
+name: Course 38901 - 2026-12-09 transcript
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transcript-38901-20261209
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install collection dependencies
+        run: |
+          python -m pip install requests pycryptodome sherpa-onnx numpy pillow psutil rapidocr-onnxruntime imagehash
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Restore speech models if already cached
+        uses: actions/cache@v4
+        with:
+          path: |
+            sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
+            silero_vad.onnx
+          key: asr-models-sense-voice-2024-07-17
+      - name: Collect released lessons on 2026-12-09
+        env:
+          StuId: ${{ secrets.STUID }}
+          UISPsw: ${{ secrets.UISPSW }}
+          UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
+          COURSE_IDS: '38901'
+          ASR_NUM_THREADS: '4'
+          OMP_NUM_THREADS: '2'
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          python -u - <<'PY'
+          import os
+          import json
+          from datetime import datetime, timedelta, timezone
+          from scripts import collect_recent_optics as collector
+          from src.api.webvpn import WebVPNSession
+          from src.api.icourse import ICourseClient
+
+          collector.COURSE_ID = os.environ["COURSE_IDS"]
+          date = "2026-12-09"
+          dest = collector.ROOT / "results/lecture.encrypted.json"
+          public = (collector.ROOT / "scripts/optics_export_public.pem").read_text(encoding="ascii")
+          payload = {"course_id": collector.COURSE_ID, "requested_dates": [date],
+                     "lectures": [], "skipped": []}
+          try:
+              client = ICourseClient(collector.login_session(WebVPNSession))
+              detail = client.get_course_detail(collector.COURSE_ID)
+              payload["course_title"] = detail["title"]
+              today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+              lessons = collector.recent_candidates(detail["lectures"], today, dates={date})
+              print("Matching recordings:", len(lessons))
+              for lesson in reversed(lessons):
+                  sub_id = lesson["sub_id"]
+                  info, code = collector.published_info(client, sub_id)
+                  if info is None:
+                      payload["skipped"].append({"sub_id": sub_id, "code": code})
+                      continue
+                  row, pages = collector.collect_one(client, lesson, info)
+                  payload["lectures"].append(row)
+                  collector.seal(payload, public, dest)
+                  if pages:
+                      try:
+                          row["slides"], row["ppt_failed"] = collector.ppt_text(client, pages)
+                      except Exception as exc:
+                          row["issues"].append(collector.safe_failure(exc, "slides"))
+                  collector.seal(payload, public, dest)
+          except Exception as exc:
+              payload["diagnostic"] = collector.safe_failure(exc, "lecture")
+              print("Collection stopped:", json.dumps(payload["diagnostic"]))
+          finally:
+              collector.seal(payload, public, dest)
+          complete = sum(row["status"] == "complete" for row in payload["lectures"])
+          print("Complete transcripts:", complete)
+          if "diagnostic" in payload or not complete or complete != len(payload["lectures"]):
+              raise SystemExit(2)
+          PY
+      - name: Save encrypted course material
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcript-38901-20261209-encrypted
+          path: results/lecture.encrypted.json
+          if-no-files-found: error
+          retention-days: 3
