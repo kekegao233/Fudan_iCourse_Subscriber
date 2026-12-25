@@ -1,13 +1,7 @@
-name: Optics 37988 - latest two Tuesday lessons
+name: Optics 37988 - 2026-12-24 transcript
 
 on:
   workflow_dispatch:
-    inputs:
-      lesson_dates:
-        description: 'Lesson dates, comma-separated; blank means latest two Tuesdays'
-        required: false
-        default: '2026-12-08'
-        type: string
 
 permissions:
   contents: read
@@ -40,23 +34,28 @@ jobs:
             sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
             silero_vad.onnx
           key: asr-models-sense-voice-2024-07-17
-      - name: Collect latest two released Tuesday transcripts
+      - name: Collect released optics transcript for 2026-12-24
         env:
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
           COURSE_IDS: '37988'
-          OPTICS_DATES: ${{ inputs.lesson_dates }}
           ASR_NUM_THREADS: '4'
           OMP_NUM_THREADS: '2'
           OPENBLAS_NUM_THREADS: '1'
-        run: python -u scripts/collect_recent_optics.py --tuesday-progress
+        run: |
+          python -u - <<'PY'
+          from scripts import collect_recent_optics as collector
+          raise SystemExit(collector.run(
+              count=1, dates={"2026-12-24"}, include_slides=False,
+              destination=collector.ROOT / "results/optics37988-20261224.encrypted.json"))
+          PY
       - name: Save encrypted course material
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: optics37988-tuesday2-encrypted
-          path: results/optics37988-tuesday2.encrypted.json
+          name: optics37988-20261224-encrypted
+          path: results/optics37988-20261224.encrypted.json
           if-no-files-found: error
           retention-days: 3
 
