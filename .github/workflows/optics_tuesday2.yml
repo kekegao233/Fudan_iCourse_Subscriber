@@ -1,4 +1,4 @@
-name: Optics 37988 - 2026-12-24 transcript
+name: Optics 37988 - 2026-12-24 caption check
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   collect:
-    if: github.event.before == '411c7475c174a3a45f7933af08ea5ab856e43f2a'
+    if: github.event.before == '0cc863724e75c9dcf8b3b224e442f5c11935be09'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -37,7 +37,7 @@ jobs:
             sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
             silero_vad.onnx
           key: asr-models-sense-voice-2024-07-17
-      - name: Collect released optics transcript for 2026-12-24
+      - name: Verify two short caption excerpts against published 24 Dec course material
         env:
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
@@ -48,17 +48,83 @@ jobs:
           OPENBLAS_NUM_THREADS: '1'
         run: |
           python -u - <<'PY'
-          from scripts import collect_recent_optics as collector
-          raise SystemExit(collector.run(
-              count=1, dates={"2026-12-24"}, include_slides=False,
-              destination=collector.ROOT / "results/optics37988-20261224.encrypted.json"))
+          import base64, subprocess
+          from scripts import collect_recent_optics as c
+          from src.api.webvpn import WebVPNSession
+          from src.api.icourse import ICourseClient
+          
+          sid = "737612"
+          dest = c.ROOT / "results/optics37988-20261224-check.encrypted.json"
+          pub = (c.ROOT / "scripts/optics_export_public.pem").read_text(encoding="ascii")
+          out = {"sub_id": sid, "speech": {}, "slides": [], "issues": []}
+          def save():
+              c.seal(out, pub, dest)
+          try:
+              client = ICourseClient(c.login_session(WebVPNSession))
+              info, code = c.published_info(client, sid)
+              if not info or code != 0:
+                  raise ValueError("Lecture unavailable")
+              try:
+                  pages = client.get_ppt_list(c.COURSE_ID, sid)
+                  selected = {max((p["created_sec"] for p in pages if p["created_sec"] <= t), default=-1)
+                              for t in [883, 1101, 2620, 3075, 4690, 5400, 5709, 5714, 5718, 5730]}
+                  out["slides"], _ = c.ppt_text(client, [p for p in pages if p["created_sec"] in selected])
+                  save()
+              except Exception as exc:
+                  out["issues"].append(["slides", type(exc).__name__])
+              with c.private_output():
+                  model = None
+                  for start, seconds in [(5705, 15), (877, 13)]:
+                      try:
+                          c.ensure_session(client)
+                          info, code = c.published_info(client, sid)
+                          if code != 0 or not info:
+                              break
+                          stream = c.visible_video_url(client, info)
+                          if not stream:
+                              out["issues"].append("No published stream")
+                              break
+                          url, headers = client.get_stream_params(stream)
+                          p = subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-headers",headers,
+                              "-ss",str(start),"-i",url,"-t",str(seconds),"-vn","-ac","1","-ar","16000",
+                              "-f","s16le","pipe:1"], capture_output=True, timeout=90)
+                          if not p.stdout:
+                              out["issues"].append(["No audio", start, p.returncode])
+                              continue
+                          clip = p.stdout[:seconds * 32000]
+                          evidence = {"asr":[]}
+                          out["speech"][str(start)] = evidence
+                          mp3 = subprocess.run(["ffmpeg","-loglevel","error","-f","s16le","-ar","16000","-ac","1",
+                              "-i","pipe:0","-c:a","libmp3lame","-b:a","48k","-f","mp3","pipe:1"],
+                              input=clip,capture_output=True,timeout=20)
+                          evidence["mp3"] = base64.b64encode(mp3.stdout).decode("ascii")
+                          save()
+                          import numpy as np
+                          if model is None:
+                              c.ensure_asr_models()
+                              from src.ai.transcriber import Transcriber
+                              model = Transcriber(backend="sensevoice")
+                              model._init()
+                          for shift in (0, 2):
+                              s = model._recognizer.create_stream()
+                              s.accept_waveform(16000, np.frombuffer(clip[shift*32000:],dtype="<i2").astype("float32")/32768)
+                              model._recognizer.decode_stream(s)
+                              evidence["asr"].append(s.result.text)
+                          save()
+                      except Exception as exc:
+                          out["issues"].append([start, type(exc).__name__])
+          except Exception as exc:
+              out["issues"].append(["lecture", type(exc).__name__])
+          finally:
+              save()
+          print("Course slide and caption check finished.")
           PY
       - name: Save encrypted course material
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: optics37988-20261224-encrypted
-          path: results/optics37988-20261224.encrypted.json
+          name: optics37988-20261224-check-encrypted
+          path: results/optics37988-20261224-check.encrypted.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
