@@ -1,7 +1,9 @@
 name: Optics 37988 - 2026-12-24 transcript
 
 on:
-  workflow_dispatch:
+  push:
+    branches: ['codex/optics-2026-12-24']
+    paths: ['.github/workflows/optics_tuesday2.yml']
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ concurrency:
 
 jobs:
   collect:
+    if: github.event.before == '411c7475c174a3a45f7933af08ea5ab856e43f2a'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
